@@ -18,13 +18,13 @@ const BUILDINGS = [
 ];
 
 // ─── API FUNCTIONS ────────────────────────────────────────
-async function fetchFreeRooms(buildingId, floor) {
+async function fetchRoomSlots(buildingId, floor, endpoint) {
   const building = BUILDINGS.find((b) => b.id === buildingId);
   const now = new Date();
   const timeValue = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:00`;
   const dayValue = now.toLocaleDateString("en-US", { weekday: "long" });
   const res = await fetch(
-    `${API_BASE}/tables?building=${encodeURIComponent(building?.name ?? "")}&floor=${floor}&time=${encodeURIComponent(timeValue)}&day=${encodeURIComponent(dayValue)}`
+    `${API_BASE}${endpoint}?building=${encodeURIComponent(building?.name ?? "")}&floor=${floor}&time=${encodeURIComponent(timeValue)}&day=${encodeURIComponent(dayValue)}`
   );
   if (!res.ok) {
     throw new Error(`Backend returned HTTP ${res.status}`);
@@ -50,8 +50,17 @@ async function fetchFreeRooms(buildingId, floor) {
       capacity: table.capacity ?? 0,
       free_from: formatTime(start),
       free_to: formatTime(end),
+      day: table.day ?? dayValue,
     };
   });
+}
+
+function fetchFreeRooms(buildingId, floor) {
+  return fetchRoomSlots(buildingId, floor, "/tables");
+}
+
+function fetchNextFreeRooms(buildingId, floor) {
+  return fetchRoomSlots(buildingId, floor, "/tables/next");
 }
 
 // ─── DESIGN TOKENS ────────────────────────────────────────
@@ -133,7 +142,7 @@ function PlateSelect({ label, icon: Icon, value, onChange, disabled, children })
   );
 }
 
-function RoomRow({ room, index }) {
+function RoomRow({ room, index, upcoming = false }) {
   const now = new Date();
   const [fh, fm] = room.free_from.split(":").map(Number);
   const [th, tm] = room.free_to.split(":").map(Number);
@@ -141,9 +150,10 @@ function RoomRow({ room, index }) {
   const freeEnd = new Date(); freeEnd.setHours(th, tm, 0, 0);
   const totalMins = Math.max(1, (freeEnd - freeStart) / 60000);
   const elapsed = Math.max(0, (now - freeStart) / 60000);
-  const remaining = Math.max(0, totalMins - elapsed);
-  const progress = Math.min(100, (elapsed / totalMins) * 100);
-  const urgency = remaining < 20 ? C.red : remaining < 45 ? C.amber : C.green;
+  const minutesToStart = upcoming ? minutesUntilFreeSlotStarts(room, now) : 0;
+  const remaining = upcoming ? minutesToStart : Math.max(0, totalMins - elapsed);
+  const progress = upcoming ? 0 : Math.min(100, (elapsed / totalMins) * 100);
+  const urgency = upcoming ? C.amber : remaining < 20 ? C.red : remaining < 45 ? C.amber : C.green;
 
   return (
     <div style={{
@@ -168,7 +178,7 @@ function RoomRow({ room, index }) {
           padding: "4px 10px", fontSize: 11.5, fontWeight: 700,
           fontFamily: "'JetBrains Mono', monospace",
         }}>
-          {Math.round(remaining)}m left
+          {upcoming ? `Starts in ${formatCountdown(remaining)}` : `${Math.round(remaining)}m left`}
         </div>
       </div>
 
@@ -206,11 +216,43 @@ function EmptyState() {
   );
 }
 
+function formatCountdown(totalMinutes) {
+  const minutes = Math.max(0, Math.ceil(totalMinutes));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const remainingMinutes = minutes % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${remainingMinutes}m`;
+  return `${minutes}m`;
+}
+
+function minutesUntilFreeSlotEnds(room, now) {
+  const [hour, minute] = room.free_to.split(":").map(Number);
+  const freeEnd = new Date(now);
+  freeEnd.setHours(hour, minute, 0, 0);
+  return (freeEnd - now) / 60000;
+}
+
+function minutesUntilFreeSlotStarts(room, now) {
+  const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const [hour, minute] = room.free_from.split(":").map(Number);
+  const slotStart = new Date(now);
+  if (weekdays.includes(room.day)) {
+    const dayOffset = (weekdays.indexOf(room.day) - now.getDay() + weekdays.length) % weekdays.length;
+    slotStart.setDate(slotStart.getDate() + dayOffset);
+  }
+  slotStart.setHours(hour, minute, 0, 0);
+  if (slotStart <= now) slotStart.setDate(slotStart.getDate() + 7);
+  return (slotStart - now) / 60000;
+}
+
 // ─── MAIN APP ─────────────────────────────────────────────
 export default function CampusSpace() {
   const [block, setBlock] = useState(null);       // building id
   const [floor, setFloor] = useState(null);
+  const [activeTab, setActiveTab] = useState("available");
   const [freeRooms, setFreeRooms] = useState([]);
+  const [upcomingRooms, setUpcomingRooms] = useState([]);
   const [roomsLoading, setRoomsLoading] = useState(false);
   const [roomsError, setRoomsError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -235,11 +277,16 @@ export default function CampusSpace() {
     setRoomsLoading(true);
     setRoomsError(null);
     try {
-      const rooms = await fetchFreeRooms(buildingId, floorNum);
+      const [rooms, upcoming] = await Promise.all([
+        fetchFreeRooms(buildingId, floorNum),
+        fetchNextFreeRooms(buildingId, floorNum),
+      ]);
       setFreeRooms(rooms);
+      setUpcomingRooms(upcoming);
       setLastUpdated(new Date());
     } catch (error) {
       setFreeRooms([]);
+      setUpcomingRooms([]);
       setRoomsError(`${error instanceof Error ? error.message : "Request failed"}. Check the backend URL and try refreshing.`);
     } finally {
       setRoomsLoading(false);
@@ -253,11 +300,18 @@ export default function CampusSpace() {
     }
   }, [block, floor, loadFreeRooms]);
 
+  useEffect(() => {
+    if (block == null || floor == null || activeTab !== "next") return undefined;
+    const interval = setInterval(() => loadFreeRooms(block, floor), 60_000);
+    return () => clearInterval(interval);
+  }, [block, floor, activeTab, loadFreeRooms]);
+
   function handleBlockChange(e) {
     const id = Number(e.target.value);
     setBlock(id || null);
     setFloor(null);
     setFreeRooms([]);
+    setUpcomingRooms([]);
   }
 
   function handleFloorChange(e) {
@@ -268,6 +322,17 @@ export default function CampusSpace() {
   const handleRefresh = useCallback(() => {
     if (block != null && floor != null) loadFreeRooms(block, floor);
   }, [block, floor, loadFreeRooms]);
+
+  const endingSoonRooms = useMemo(
+    () => freeRooms.filter((room) => {
+      const minutesLeft = minutesUntilFreeSlotEnds(room, currentTime);
+      return minutesLeft > 0 && minutesLeft <= 10;
+    }),
+    [freeRooms, currentTime]
+  );
+  const showingUpcomingNext = endingSoonRooms.length === 0;
+  const nextRooms = showingUpcomingNext ? upcomingRooms : endingSoonRooms;
+  const displayedRooms = activeTab === "next" ? nextRooms : freeRooms;
 
   const formatTime = (d) => d.toLocaleTimeString("en-IN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
@@ -423,6 +488,34 @@ export default function CampusSpace() {
             </button>
           </div>
 
+          {ready && !roomsLoading && !roomsError && (
+            <div style={{
+              display: "flex", gap: 8, marginBottom: 14,
+              padding: 4, background: C.ink, borderRadius: 12,
+            }}>
+              {[
+                { id: "available", label: "Available now" },
+                { id: "next", label: "Next" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={activeTab === tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  style={{
+                    flex: 1, border: "none", borderRadius: 9, padding: "10px 8px",
+                    background: activeTab === tab.id ? C.amber : "transparent",
+                    color: activeTab === tab.id ? "#1a1200" : C.mist,
+                    fontFamily: "'JetBrains Mono', monospace", fontSize: 11,
+                    fontWeight: 700, cursor: "pointer",
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {!ready && (
             <div style={{ textAlign: "center", padding: "44px 20px" }}>
               <Navigation size={32} color={C.mist} style={{ marginBottom: 12 }} />
@@ -462,21 +555,37 @@ export default function CampusSpace() {
             </div>
           )}
 
-          {ready && !roomsLoading && !roomsError && freeRooms.length === 0 && <EmptyState />}
+          {ready && !roomsLoading && !roomsError && activeTab === "available" && freeRooms.length === 0 && <EmptyState />}
 
-          {ready && !roomsLoading && !roomsError && freeRooms.length > 0 && (
+          {ready && !roomsLoading && !roomsError && activeTab === "next" && nextRooms.length === 0 && (
+            <div style={{ textAlign: "center", padding: "44px 20px" }}>
+              <DoorOpen size={34} color={C.mist} style={{ marginBottom: 10 }} />
+              <div style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, fontWeight: 700, color: C.white }}>
+                No upcoming free rooms
+              </div>
+              <div style={{ fontSize: 12.5, color: C.mist, marginTop: 6 }}>
+                No later free-room slots are scheduled for this block and floor.
+              </div>
+            </div>
+          )}
+
+          {ready && !roomsLoading && !roomsError && displayedRooms.length > 0 && (
             <>
               <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 12 }}>
-                <Dot color={C.green} />
+                <Dot color={activeTab === "next" ? C.amber : C.green} />
                 <span style={{
-                  fontSize: 11.5, color: C.green, fontWeight: 700,
+                  fontSize: 11.5, color: activeTab === "next" ? C.amber : C.green, fontWeight: 700,
                   fontFamily: "'JetBrains Mono', monospace", letterSpacing: "0.04em",
                 }}>
-                  {freeRooms.length} ROOM{freeRooms.length > 1 ? "S" : ""} AVAILABLE NOW
+                  {activeTab === "next"
+                    ? showingUpcomingNext
+                      ? `${displayedRooms.length} NEXT AVAILABLE ROOM${displayedRooms.length > 1 ? "S" : ""}`
+                      : `${displayedRooms.length} ROOM${displayedRooms.length > 1 ? "S" : ""} ENDING WITHIN 10 MIN`
+                    : `${displayedRooms.length} ROOM${displayedRooms.length > 1 ? "S" : ""} AVAILABLE NOW`}
                 </span>
               </div>
-              {freeRooms.map((room, i) => (
-                <RoomRow key={room.id} room={room} index={i} />
+              {displayedRooms.map((room, i) => (
+                <RoomRow key={room.id} room={room} index={i} upcoming={activeTab === "next" && showingUpcomingNext} />
               ))}
             </>
           )}

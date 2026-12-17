@@ -44,6 +44,9 @@ class FreeSlotCreate(BaseModel):
    day: str
 
 
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
 @app.get("/health")
 def health_check():
    try:
@@ -56,6 +59,52 @@ def health_check():
 @app.get("/")
 def root():
    return {"status": "ok", "service": "campus-space-api"}
+
+
+@app.get("/tables/next")
+def get_next_tables(
+   building: str | None = None,
+   floor: int | None = None,
+   time: str | None = None,
+   day: str | None = None,
+   db = Depends(get_db),
+):
+   current_time = time or datetime.now().strftime("%H:%M:%S")
+   try:
+      datetime.strptime(current_time, "%H:%M:%S")
+   except ValueError as error:
+      raise HTTPException(status_code=400, detail="time must use HH:MM:SS format") from error
+   starting_day = day or datetime.now().strftime("%A")
+   try:
+      starting_day_index = WEEKDAYS.index(starting_day)
+   except ValueError as error:
+      raise HTTPException(status_code=400, detail="day must be a weekday name") from error
+
+   try:
+      for day_offset in range(8):
+         slot_day = WEEKDAYS[(starting_day_index + day_offset) % len(WEEKDAYS)]
+         filters = {
+            "day": slot_day,
+            "start_time": {"$gt": current_time} if day_offset == 0 else {"$gte": "00:00:00"},
+         }
+         if building is not None:
+            filters["building"] = building
+         if floor is not None:
+            filters["floor"] = floor
+
+         candidate = next(free_slots.find(filters).sort([("start_time", 1), ("_id", 1)]).limit(1), None)
+         if candidate is None:
+            continue
+
+         filters["start_time"] = candidate["start_time"]
+         next_tables = []
+         for table in free_slots.find(filters).sort("_id", 1):
+            table["id"] = str(table.pop("_id"))
+            next_tables.append(table)
+         return next_tables
+   except PyMongoError as error:
+      raise HTTPException(status_code=503, detail="Database unavailable") from error
+   return []
 
 
 @app.get("/tables")
