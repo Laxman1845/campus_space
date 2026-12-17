@@ -6,8 +6,9 @@ import {
 
 // ─── CONFIG ───────────────────────────────────────────────
 const API_BASE = (
-  import.meta.env.VITE_API_BASE?.trim() ||
-  "https://campus-space-7.onrender.com"
+  import.meta.env.PROD
+    ? "https://campus-space-7.onrender.com"
+    : import.meta.env.VITE_API_BASE?.trim() || "http://127.0.0.1:8000"
 ).replace(/\/$/, "");
 
 // ─── STATIC CAMPUS DATA ───────────────────────────────────

@@ -66,7 +66,7 @@ Create a Render Web Service from this repository. Configure these values manuall
 
 Create a MongoDB Atlas cluster and database user, then copy its connection string into the API service's `MONGODB_URI` environment variable. Do not commit this URL to `.env`, `.env.example`, or source code. In MongoDB Atlas, add Render's outbound IP addresses to Network Access, or use `0.0.0.0/0` temporarily for testing. The API creates and uses the collection named by `MONGODB_COLLECTION`, normally `campus`, when requests arrive.
 
-After the API deploys, verify `https://<your-render-service>.onrender.com/health` returns `{"status":"ok"}`. Then set the frontend's `VITE_API_BASE` to that API URL and redeploy the Vercel frontend, because Vite embeds this value during the build.
+After the API deploys, verify `https://<your-render-service>.onrender.com/health` returns `{"status":"ok"}`. The production frontend uses the Render API URL configured in its source. If the backend URL changes, update it there and redeploy the frontend.
 
 ### Frontend on Vercel
 
@@ -75,9 +75,8 @@ Import the repository as a Vercel project. Use the default Vite settings:
 - Root directory: repository root (the folder containing `package.json`)
 - Build command: `npm run build`
 - Output directory: `dist`
-- `VITE_API_BASE`: the Render backend URL, for example `https://campus-space-api.onrender.com`
 
-Redeploy the frontend after setting `VITE_API_BASE`, since Vite embeds `VITE_*` values during the build.
+No `VITE_API_BASE` setting is required in Vercel. Redeploy after changing the production API URL in the frontend source.
 
 Test the deployed backend before connecting the frontend by opening `https://<your-render-service>.onrender.com/health`; it should return `{"status":"ok"}`.
 
@@ -89,11 +88,13 @@ Test the deployed backend before connecting the frontend by opening `https://<yo
 
 ## Configuration
 
-`VITE_API_BASE` controls the backend URL used by the frontend:
+For local development, `VITE_API_BASE` controls the backend URL used by the frontend:
 
 ```env
 VITE_API_BASE=http://127.0.0.1:8000
 ```
+
+Production builds use the Render API URL configured in the frontend source.
 
 The backend uses MongoDB through PyMongo. Configure the Atlas connection string:
 
@@ -108,6 +109,7 @@ MONGODB_COLLECTION=campus
 The frontend uses these backend endpoints:
 
 - `GET /tables?building={name}&floor={number}&time={HH:MM:SS}&day={weekday}`: list rooms available for the requested day and time
+- `GET /tables/next?building={name}&floor={number}&time={HH:MM:SS}&day={weekday}`: list rooms in the next scheduled free slot
 - `POST /tables`: create a free-room time slot including its weekday in `day`
 
 Location detection and backend floor discovery are not part of the current implementation. Buildings and floor options are selected from the frontend's local campus data.
